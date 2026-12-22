@@ -25,11 +25,43 @@ input[type=range]{width:100%}
 #status{min-height:3em}
 table{width:100%;border-collapse:collapse}
 td,th{text-align:left;padding:4px;border-bottom:1px solid var(--line)}
+#login{max-width:340px;margin:auto;padding:16px}
+#login input{width:100%;padding:10px;margin:6px 0;font:inherit;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
+[hidden]{display:none!important}
+td button{padding:2px 8px;margin:0}
+.jumper{display:block;width:150px;margin:auto;fill:none;stroke:var(--ink);stroke-width:4;stroke-linecap:round;stroke-linejoin:round;overflow:visible}
+h1 .jumper{display:inline-block;width:48px;margin-right:10px;vertical-align:middle}
+.rope{stroke:var(--rope);transform-origin:50px 60px;animation:swing .8s linear infinite}
+.body{animation:hop .8s ease-in-out infinite}
+@keyframes swing{0%,100%{transform:scaleY(1)}25%,75%{transform:scaleY(.05)}50%{transform:scaleY(-1)}}
+@keyframes hop{0%,100%{transform:translateY(-12px)}30%,70%{transform:none}}
+@keyframes rise{from{opacity:0;transform:translateY(24px)}}
+#login>*,main>*,#log tr:first-child{animation:rise .5s ease-out backwards}
+#login>:nth-child(n+3){animation-delay:.1s}
+#login>:nth-child(n+5){animation-delay:.2s}
+main>:nth-child(2){animation-delay:.1s}
+main>:nth-child(3){animation-delay:.2s}
+button{transition:transform .15s}
+button:hover:enabled{transform:translateY(-2px)}
+button:active:enabled{transform:scale(.95)}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
-<main>
+<div id="login">
+<svg class="jumper" viewBox="0 0 100 120" aria-hidden="true">
+<path class="rope" d="M20 60C-8 130 108 130 80 60"/>
+<g class="body"><circle cx="50" cy="28" r="9"/><path d="M50 37V70M50 46L34 56L20 60M50 46L66 56L80 60M50 70L42 100M50 70L58 100"/></g></svg>
 <h1>Jump rope counter</h1>
+<input id="email" type="email" placeholder="Email" autocomplete="email">
+<input id="pass" type="password" placeholder="Password (6 or more characters)" autocomplete="current-password">
+<button class="main" id="signin">Log in</button><button id="signup">Create account</button>
+<p id="msg"></p>
+</div>
+<main hidden>
+<h1><svg class="jumper" viewBox="0 0 100 120" aria-hidden="true">
+<path class="rope" d="M20 60C-8 130 108 130 80 60"/>
+<g class="body"><circle cx="50" cy="28" r="9"/><path d="M50 37V70M50 46L34 56L20 60M50 46L66 56L80 60M50 70L42 100M50 70L58 100"/></g></svg>Jump rope counter</h1>
 <div><canvas id="view" width="640" height="480"></canvas>
 <p id="status">Press Start and allow the camera. Stand 2 to 3 m away so your head and feet are both in the picture.</p></div>
 <div>
@@ -41,23 +73,48 @@ td,th{text-align:left;padding:4px;border-bottom:1px solid var(--line)}
   <label>Minimum jump height (lower counts smaller hops)
     <input type="range" id="sens" min="3" max="20" value="7"></label>
   <label><input type="checkbox" id="sound" checked> Beep on each jump</label>
-  <h2>Past sessions</h2>
-  <table><thead><tr><th>Date</th><th>Jumps</th><th>Time</th></tr></thead><tbody id="log"></tbody></table>
+  <p><span id="who"></span> <button id="out">Log out</button></p>
+  <h2 id="logTitle">Past sessions</h2>
+  <table><thead><tr><th>Date</th><th>Jumps</th><th>Time</th><th></th></tr></thead><tbody id="log"></tbody></table>
   <button id="csv">Download CSV</button>
 </div>
 </main>
 <script type="module">
+import {initializeApp} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,signOut} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import {initializeFirestore,persistentLocalCache,collection,doc,setDoc,deleteDoc,query,where,onSnapshot} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+
+// 1. Paste your Firebase web config here. 2. Paste your own user UID below.
+const firebaseConfig={apiKey:'PASTE',authDomain:'PASTE',projectId:'PASTE',appId:'PASTE'};
+const ADMIN_UID='PASTE_YOUR_UID';
+
+const app=initializeApp(firebaseConfig),auth=getAuth(app);
+const db=initializeFirestore(app,{localCache:persistentLocalCache()});
+let user=null,rows=[],unsub,timer;
 const VER='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
 const $=id=>document.getElementById(id);
 const canvas=$('view'),ctx=canvas.getContext('2d'),video=document.createElement('video');
 video.muted=true;video.playsInline=true;
 let model,stream,audio,running=false,lastFrame=-1;
-let count,streak,best,began,lastJump,stamps,s;
+let count,streak,best,began,lastJump,stamps,s,sid;
+function save(){if(!timer)timer=setTimeout(flush,3000)}
+function flush(){
+  if(!timer)return;
+  clearTimeout(timer);timer=null;
+  if(!user||!count)return;
+  const t=Math.floor((performance.now()-began)/1000);
+  setDoc(doc(db,'sessions',user.uid+'_'+sid),{uid:user.uid,email:user.email,id:sid,n:count,t})
+    .catch(e=>$('status').textContent='Could not save: '+e.message);
+}
 
-function reset(){count=streak=best=0;lastJump=0;stamps=[];began=performance.now();s=null;draw(began)}
+function reset(){flush();sid=Date.now();count=streak=best=0;lastJump=0;stamps=[];began=performance.now();s=null;draw(began)}
 function draw(now){
   const secs=running?Math.floor((now-began)/1000):0;
-  $('count').textContent=count;
+  if($('count').textContent!=count){
+    $('count').textContent=count;
+    if(!matchMedia('(prefers-reduced-motion: reduce)').matches)
+      $('count').animate([{transform:'scale(1.15)'},{transform:'none'}],200);
+  }
   $('best').textContent=best;
   $('time').textContent=fmt(secs);
   stamps=stamps.filter(t=>now-t<10000);
@@ -95,7 +152,7 @@ function track(p,now){
     s.counted=true;
     streak=now-lastJump<1500?streak+1:1;
     best=Math.max(best,streak);
-    count++;lastJump=now;stamps.push(now);beep();
+    count++;lastJump=now;stamps.push(now);beep();save();
   }
   return true;
 }
@@ -137,23 +194,52 @@ $('start').onclick=async()=>{
   }
 };
 
-const read=()=>{try{return JSON.parse(localStorage.getItem('jumps'))||[]}catch{return[]}};
-function showLog(){$('log').innerHTML=read().slice(-5).reverse().map(r=>`<tr><td>${r.d}</td><td>${r.n}</td><td>${fmt(r.t)}</td></tr>`).join('')}
+function showLog(){
+  const admin=user.uid===ADMIN_UID;
+  $('logTitle').textContent=admin?'All users (admin)':'Past sessions';
+  $('log').replaceChildren(...rows.slice(0,admin?100:5).map(r=>{
+    const tr=document.createElement('tr');
+    const when=new Date(r.id).toLocaleString('en-GB')+(admin?' '+r.email:'');
+    [when,r.n,fmt(r.t)].forEach(v=>tr.insertCell().textContent=v);
+    if(admin){
+      const b=document.createElement('button');b.textContent='Delete';
+      b.onclick=()=>confirm('Delete this session?')&&deleteDoc(doc(db,'sessions',r.key));
+      tr.insertCell().append(b);
+    }
+    return tr;
+  }));
+}
+function stopCamera(){running=false;stream?.getTracks().forEach(x=>x.stop());$('start').disabled=false;$('stop').disabled=true}
+const fail=e=>$('msg').textContent=e.code||e.message;
+$('signin').onclick=()=>signInWithEmailAndPassword(auth,$('email').value,$('pass').value).catch(fail);
+$('signup').onclick=()=>createUserWithEmailAndPassword(auth,$('email').value,$('pass').value).catch(fail);
+$('out').onclick=()=>{flush();stopCamera();reset();signOut(auth)};
+onAuthStateChanged(auth,u=>{
+  user=u;unsub?.();rows=[];
+  $('login').hidden=!!u;document.querySelector('main').hidden=!u;
+  if(!u)return;
+  $('who').textContent=u.email;$('msg').textContent='';$('pass').value='';
+  const all=collection(db,'sessions');
+  unsub=onSnapshot(u.uid===ADMIN_UID?all:query(all,where('uid','==',u.uid)),snap=>{
+    rows=snap.docs.map(d=>({...d.data(),key:d.id})).sort((a,b)=>b.id-a.id);showLog();
+  },e=>$('status').textContent='Could not load history: '+e.message);
+});
+document.addEventListener('visibilitychange',()=>document.hidden&&flush());
 $('stop').onclick=()=>{
   const t=Math.floor((performance.now()-began)/1000);
   running=false;stream.getTracks().forEach(x=>x.stop());
-  if(count){try{localStorage.setItem('jumps',JSON.stringify([...read(),{d:new Date().toLocaleString('en-GB'),n:count,t}]))}catch{}}
+  flush();
   $('start').disabled=false;$('stop').disabled=true;
   $('status').textContent='Stopped. You did '+count+' jumps.';
-  $('time').textContent=fmt(t);showLog();
+  $('time').textContent=fmt(t);
 };
 $('reset').onclick=reset;
 $('csv').onclick=()=>{
   const a=document.createElement('a');
-  a.href=URL.createObjectURL(new Blob(['date,jumps,seconds\n'+read().map(r=>`"${r.d}",${r.n},${r.t}`).join('\n')],{type:'text/csv'}));
+  a.href=URL.createObjectURL(new Blob(['date,email,jumps,seconds\n'+rows.map(r=>`"${new Date(r.id).toLocaleString('en-GB')}","${r.email}",${r.n},${r.t}`).join('\n')],{type:'text/csv'}));
   a.download='jump-sessions.csv';a.click();
 };
-reset();showLog();
+reset();
 </script>
 </body>
 </html>
