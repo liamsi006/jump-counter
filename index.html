@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jump rope counter</title>
+<link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;900&family=Barlow:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#eef1f4;--ink:#14213d;--card:#fff;--rope:#d7263d;--line:#c7ced8}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#101828;--ink:#eef1f4;--card:#1b2740;--rope:#ff5468;--line:#34435f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px Barlow,system-ui,sans-serif}
+main{max-width:1000px;margin:auto;padding:16px;display:grid;gap:16px;grid-template-columns:minmax(0,3fr) minmax(0,2fr)}
+@media(max-width:700px){main{grid-template-columns:1fr}}
+h1{grid-column:1/-1;margin:0;font:900 2.2rem 'Big Shoulders Display',Impact,sans-serif}
+canvas{width:100%;background:#000;border-radius:12px;transform:scaleX(-1)}
+#count{font:900 9rem/1 'Big Shoulders Display',Impact,sans-serif;color:var(--rope)}
+.stats{display:flex;gap:24px;margin:8px 0 16px}
+.stats b{display:block;font:700 2rem 'Big Shoulders Display',Impact,sans-serif}
+button{font:600 1rem Barlow,system-ui,sans-serif;padding:10px 18px;margin:0 6px 8px 0;border-radius:8px;border:2px solid var(--ink);background:var(--card);color:var(--ink);cursor:pointer}
+button.main{background:var(--rope);border-color:var(--rope);color:#fff}
+button:disabled{opacity:.4}
+label{display:block;margin:10px 0}
+input[type=range]{width:100%}
+#status{min-height:3em}
+table{width:100%;border-collapse:collapse}
+td,th{text-align:left;padding:4px;border-bottom:1px solid var(--line)}
+</style>
+</head>
+<body>
+<main>
+<h1>Jump rope counter</h1>
+<div><canvas id="view" width="640" height="480"></canvas>
+<p id="status">Press Start and allow the camera. Stand 2 to 3 m away so your head and feet are both in the picture.</p></div>
+<div>
+  <div id="count">0</div>
+  <div class="stats"><div><b id="time">0:00</b>time</div><div><b id="rate">0</b>jumps/min</div><div><b id="best">0</b>best streak</div></div>
+  <button class="main" id="start">Start</button>
+  <button id="stop" disabled>Stop and save</button>
+  <button id="reset">Reset</button>
+  <label>Minimum jump height (lower counts smaller hops)
+    <input type="range" id="sens" min="3" max="20" value="7"></label>
+  <label><input type="checkbox" id="sound" checked> Beep on each jump</label>
+  <h2>Past sessions</h2>
+  <table><thead><tr><th>Date</th><th>Jumps</th><th>Time</th></tr></thead><tbody id="log"></tbody></table>
+  <button id="csv">Download CSV</button>
+</div>
+</main>
+<script type="module">
+const VER='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const $=id=>document.getElementById(id);
+const canvas=$('view'),ctx=canvas.getContext('2d'),video=document.createElement('video');
+video.muted=true;video.playsInline=true;
+let model,stream,audio,running=false,lastFrame=-1;
+let count,streak,best,began,lastJump,stamps,s;
+
+function reset(){count=streak=best=0;lastJump=0;stamps=[];began=performance.now();s=null;draw(began)}
+function draw(now){
+  const secs=running?Math.floor((now-began)/1000):0;
+  $('count').textContent=count;
+  $('best').textContent=best;
+  $('time').textContent=fmt(secs);
+  stamps=stamps.filter(t=>now-t<10000);
+  const span=Math.min(10000,now-began);
+  $('rate').textContent=span>2000?Math.round(stamps.length*60000/span):0;
+}
+const fmt=x=>Math.floor(x/60)+':'+String(x%60).padStart(2,'0');
+
+function beep(){
+  if(!$('sound').checked)return;
+  const o=audio.createOscillator(),g=audio.createGain();
+  o.frequency.value=880;g.gain.value=.15;o.connect(g).connect(audio.destination);
+  o.start();o.stop(audio.currentTime+.06);
+}
+
+// Image y grows downward, so it is negated: bigger means higher.
+function track(p,now){
+  const need=[11,12,23,24,27,28];
+  if(!p||need.some(i=>p[i].visibility<.5||p[i].y>1)){s=null;return false}
+  const mid=(a,b)=>(p[a].y+p[b].y)/2;
+  const hip=-mid(23,24),ankle=-mid(27,28),torso=mid(23,24)-mid(11,12);
+  if(!s){s={h:hip,a:ankle,low:hip,aLow:ankle,high:hip,air:false,counted:false};return true}
+  s.h+=(hip-s.h)*.6; s.a+=(ankle-s.a)*.6;
+  const t=torso*$('sens').value/100;
+  if(!s.air){
+    s.low=Math.min(s.low+torso*.002,s.h);
+    s.aLow=Math.min(s.aLow+torso*.002,s.a);
+    if(s.h>s.low+t){s.air=true;s.counted=false;s.high=s.h}
+  }else{
+    s.high=Math.max(s.high,s.h);
+    if(s.h<s.high-t*.8){s.air=false;s.low=s.h;s.aLow=s.a}
+  }
+  // Feet must leave the floor too, so bending your knees does not count.
+  if(s.air&&!s.counted&&s.a>s.aLow+t*.6&&now-lastJump>220){
+    s.counted=true;
+    streak=now-lastJump<1500?streak+1:1;
+    best=Math.max(best,streak);
+    count++;lastJump=now;stamps.push(now);beep();
+  }
+  return true;
+}
+
+function loop(){
+  if(!running)return;
+  if(video.currentTime!==lastFrame){
+    lastFrame=video.currentTime;
+    const now=performance.now();
+    const p=model.detectForVideo(video,now).landmarks[0];
+    ctx.drawImage(video,0,0,canvas.width,canvas.height);
+    if(p){ctx.fillStyle='#ff5468';[11,12,23,24,27,28].forEach(i=>{ctx.beginPath();ctx.arc(p[i].x*canvas.width,p[i].y*canvas.height,7,0,7);ctx.fill()})}
+    $('status').textContent=track(p,now)?'Tracking you. Jump!':'Step back until your shoulders, hips and ankles are all visible.';
+    draw(now);
+  }
+  requestAnimationFrame(loop);
+}
+
+$('start').onclick=async()=>{
+  $('start').disabled=true;
+  try{
+    audio=audio||new AudioContext();
+    if(!model){
+      $('status').textContent='Loading the pose model (needs internet)...';
+      const {PoseLandmarker,FilesetResolver}=await import(VER+'/vision_bundle.mjs');
+      const files=await FilesetResolver.forVisionTasks(VER+'/wasm');
+      model=await PoseLandmarker.createFromOptions(files,{
+        baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task'},
+        runningMode:'VIDEO',numPoses:1});
+    }
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:640,height:480}});
+    navigator.wakeLock?.request('screen').catch(()=>{});
+    video.srcObject=stream;await video.play();
+    canvas.width=video.videoWidth;canvas.height=video.videoHeight;
+    running=true;reset();$('stop').disabled=false;loop();
+  }catch(e){
+    $('start').disabled=false;
+    $('status').textContent='Could not start: '+e.message+'. Check camera permission and your connection.';
+  }
+};
+
+const read=()=>{try{return JSON.parse(localStorage.getItem('jumps'))||[]}catch{return[]}};
+function showLog(){$('log').innerHTML=read().slice(-5).reverse().map(r=>`<tr><td>${r.d}</td><td>${r.n}</td><td>${fmt(r.t)}</td></tr>`).join('')}
+$('stop').onclick=()=>{
+  const t=Math.floor((performance.now()-began)/1000);
+  running=false;stream.getTracks().forEach(x=>x.stop());
+  if(count){try{localStorage.setItem('jumps',JSON.stringify([...read(),{d:new Date().toLocaleString('en-GB'),n:count,t}]))}catch{}}
+  $('start').disabled=false;$('stop').disabled=true;
+  $('status').textContent='Stopped. You did '+count+' jumps.';
+  $('time').textContent=fmt(t);showLog();
+};
+$('reset').onclick=reset;
+$('csv').onclick=()=>{
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob(['date,jumps,seconds\n'+read().map(r=>`"${r.d}",${r.n},${r.t}`).join('\n')],{type:'text/csv'}));
+  a.download='jump-sessions.csv';a.click();
+};
+reset();showLog();
+</script>
+</body>
+</html>
