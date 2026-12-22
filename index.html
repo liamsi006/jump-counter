@@ -85,8 +85,16 @@ import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmai
 import {initializeFirestore,persistentLocalCache,collection,doc,setDoc,deleteDoc,query,where,onSnapshot} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
 // 1. Paste your Firebase web config here. 2. Paste your own user UID below.
-const firebaseConfig={apiKey:'PASTE',authDomain:'PASTE',projectId:'PASTE',appId:'PASTE'};
-const ADMIN_UID='PASTE_YOUR_UID';
+const firebaseConfig = {
+  apiKey: "AIzaSyBrthvShI5JP46oCY54EgGzIfJrvKcqvZw",
+  authDomain: "jumping-counter.firebaseapp.com",
+  projectId: "jumping-counter",
+  storageBucket: "jumping-counter.firebasestorage.app",
+  messagingSenderId: "480068700598",
+  appId: "1:480068700598:web:d08101eff8536001231917"
+};
+
+const ADMIN_UID = "";
 
 const app=initializeApp(firebaseConfig),auth=getAuth(app);
 const db=initializeFirestore(app,{localCache:persistentLocalCache()});
